@@ -72,6 +72,11 @@ textarea.campo{resize:vertical}
 .tres{display:flex;gap:6px}
 .interruptor{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:600;padding:6px 4px;cursor:pointer}
 .interruptor input{width:18px;height:18px;accent-color:var(--pri)}
+.stream-sw{background:var(--fondo);border:1px solid var(--linea);border-radius:99px;padding:4px 10px;font-size:13px;white-space:nowrap}
+.insignia-stream{display:inline-block;background:var(--acento);color:#fff;border-radius:99px;padding:1px 9px;font-size:12px;font-weight:800;vertical-align:2px}
+.parte.apagada{opacity:.55}
+ul.mini li.apagada{opacity:.4}
+.aviso-stream{background:rgba(166,125,46,.12);border:1px solid var(--acento);border-radius:12px;padding:10px 12px;margin:10px 0 0;font-size:13.5px}
 /* inicio */
 .cab-inicio{display:flex;gap:14px;align-items:center;margin-bottom:16px}
 .cab-inicio .logo{width:62px;height:62px;border-radius:15px;box-shadow:var(--sombra)}
@@ -327,6 +332,7 @@ function normalizarSemana(s) {
     id: s.id || uuid(), url: s.url || '', titulo: s.titulo || '', lectura: s.lectura || '',
     fecha: s.fecha ? isoZ(s.fecha) : isoZ(new Date()), canciones: c,
     presidente: s.presidente || '', oracionInicial: s.oracionInicial || '', oracionFinal: s.oracionFinal || '',
+    stream: !!s.stream,
     partes: (s.partes || []).map(normalizarParte)
   };
 }
@@ -364,11 +370,22 @@ function encargo(p) {
   return null;
 }
 
+/** «Análisis con el auditorio» (Seamos mejores maestros): lo hace un hermano de la lista del número 1, sin ayudante ni S-89. */
+const esAnalisis = p => p.seccion === 'maestros' && !p.delPresidente && /an[aá]lisis con el auditorio/i.test(p.titulo + ' ' + p.detalle);
+
+/** En una semana con stream solo se programan: número 2, Nuestra vida cristiana y el análisis con el auditorio
+ *  (más presidente y oraciones, que son de la semana). */
+const enStream = p => !p.delPresidente && (listaDe(p) === 'parte2' || p.seccion === 'vida' || esAnalisis(p));
+/** ¿Se programa esta parte en esta semana? */
+const activa = (s, p) => !s.stream || enStream(p);
+/** Parte que no se programa por ser semana de stream. */
+const apagada = (s, p) => !!s.stream && !p.delPresidente && !enStream(p);
+
 function listaDe(p) {
   if (encargo(p) !== null) return 'ancianos';
   switch (p.seccion) {
     case 'tesoros': return p.numero === 1 ? 'parte1' : (p.numero === 2 ? 'parte2' : 'lectura');
-    case 'maestros': return /qu[ée] dir[íi]as/i.test(p.titulo) ? 'queDirias' : 'maestros';
+    case 'maestros': return esAnalisis(p) ? 'parte1' : (/qu[ée] dir[íi]as/i.test(p.titulo) ? 'queDirias' : 'maestros');
     default: return p.etiquetaAyudante === 'Lector' ? 'estudio' : 'vida';
   }
 }
@@ -387,7 +404,7 @@ function contarSemana(s) {
   if (s.oracionInicial) hechas++;
   if (s.oracionFinal) hechas++;
   for (const p of s.partes) {
-    if (p.delPresidente) continue;
+    if (p.delPresidente || !activa(s, p)) continue;
     total++; if (p.asignado) hechas++;
     if (p.tieneAyudante) { total++; if (p.ayudante) hechas++; }
   }
@@ -556,7 +573,7 @@ class Almacen {
 
     // 0) Partes que la guía pone a cargo de un anciano o de una responsabilidad concreta.
     for (const p of s.partes) {
-      if (p.asignado) continue;
+      if (p.asignado || !activa(s, p)) continue;
       const e = encargo(p);
       if (e && e !== 'anciano') {
         const n = this.datos.cargos[e];
@@ -564,7 +581,7 @@ class Almacen {
       }
     }
     s.partes.forEach((p, k) => {
-      if (!p.asignado && encargo(p) !== null) {
+      if (!p.asignado && activa(s, p) && encargo(p) !== null) {
         const n = this.siguienteNecesidades(s, k, estrictos);
         if (n) { p.asignado = n; marca(n, false); }
       }
@@ -585,7 +602,7 @@ class Almacen {
 
     // 2) Partes que es mejor no repetir (todas menos el número 2)
     for (const p of s.partes) {
-      if (p.delPresidente || listaDe(p) === 'parte2') continue;
+      if (p.delPresidente || listaDe(p) === 'parte2' || !activa(s, p)) continue;
       const lista = listaDe(p);
       const esMaestros = p.seccion === 'maestros' && lista === 'maestros';
       const conPareja = esMaestros && p.tieneAyudante;
@@ -596,7 +613,7 @@ class Almacen {
           { permitido, rol: conPareja ? 'responsable' : 'ninguno', companero: p.ayudante });
         if (n) { p.asignado = n; marca(n, false); }
       }
-      if (p.tieneAyudante && !p.ayudante) {
+      if (p.tieneAyudante && !p.ayudante && !esAnalisis(p)) {
         const resp = p.asignado;
         const n = this.siguiente(listaAyudanteDe(p), s, [todos, estrictos, new Set()], new Set([resp]),
           { permitido: conPareja ? mismoGrupo(resp) : (() => true), rol: conPareja ? 'ayudante' : 'ninguno', companero: resp });
@@ -606,7 +623,7 @@ class Almacen {
 
     // 3) Número 2: se igualan turnos aunque ya tenga otra parte; no junto a la parte vecina.
     s.partes.forEach((p, k) => {
-      if (p.delPresidente || listaDe(p) !== 'parte2') return;
+      if (p.delPresidente || listaDe(p) !== 'parte2' || !activa(s, p)) return;
       const vecinos = new Set();
       if (k > 0) vecinos.add(s.partes[k - 1].asignado);
       if (k + 1 < s.partes.length) vecinos.add(s.partes[k + 1].asignado);
@@ -662,7 +679,7 @@ class Almacen {
   s89Items(semanas) {
     const r = [];
     for (const s of semanas) for (const p of s.partes) {
-      if (p.seccion !== 'maestros' || p.delPresidente || !p.asignado) continue;
+      if (p.seccion !== 'maestros' || p.delPresidente || !p.asignado || esAnalisis(p)) continue;
       r.push({ semana: s, parte: p, persona: p.asignado, telefono: this.datos.telefonos[p.asignado] || '',
         numero: p.numero, tituloParte: p.titulo, ayudante: p.tieneAyudante ? p.ayudante : '', fecha: fechaDe(s) });
     }
@@ -790,8 +807,9 @@ function construirParte(numero, seccion, cuerpo) {
   let ayudante = false, etiqueta = 'Ayudante', consejo = 0;
   if (seccion === 'maestros' && !delPresidente) {
     const disc = /qu[ée] dir[íi]as/.test(t);
-    ayudante = !(disc || t.startsWith('discurso') || d.startsWith('discurso'));
-    consejo = disc ? 0 : 1;
+    const analisis = /an[aá]lisis con el auditorio/.test(t + ' ' + d);
+    ayudante = !(disc || analisis || t.startsWith('discurso') || d.startsWith('discurso'));
+    consejo = (disc || analisis) ? 0 : 1;
   }
   if (seccion === 'vida' && t.includes('estudio bíblico')) etiqueta = 'Lector';
   const p = normalizarParte({ numero, seccion, titulo, minutos, detalle, consejo, tieneAyudante: ayudante,
@@ -865,7 +883,7 @@ function lunesDe(d) {
 
 if (typeof module !== 'undefined') module.exports = {
   Almacen, normalizarDatos, datosIniciales, analizarTexto, fechaDeTexto, construirFilas, contarSemana, Fmt,
-  listaDe, encargo, fechaDe, isoZ, partesModelo, fechaReunion, lunesDe, SECCIONES, EDITABLES, TITULO_LISTA
+  listaDe, encargo, esAnalisis, enStream, fechaDe, isoZ, partesModelo, fechaReunion, lunesDe, SECCIONES, EDITABLES, TITULO_LISTA
 };
 
 // ====================================================================
@@ -939,7 +957,7 @@ async function dibujarPrograma(s, iconos, escala = 3) {
   ctx.fillText(keycap(semanaDelMes(s)), 31, 22);
   ctx.font = `13.5px ${FUENTE}`;
   ctx.fillText(Fmt.larga(f), 58, 20.5, 368 - 64);
-  ctx.fillText('Reunión de entre semana', 376, 20.5);
+  ctx.fillText(s.stream ? 'Reunión de entre semana · Stream' : 'Reunión de entre semana', 376, 20.5, 200);
 
   let y = 31 + 16;
   const filas = construirFilas(s);
@@ -1492,15 +1510,17 @@ function vMes() {
   const sem = A.semanasDelMes(a, m);
   const tarjetas = sem.map(s => {
     const c = contarSemana(s), f = fechaDe(s);
-    if (UI.verMesCompleto) return `<div class="tarjeta"><div class="fila-sep"><h3 class="enlace" data-acc="abrir" data-id="${s.id}">${h(Fmt.larga(f))}</h3><span class="pastilla">${c.hechas}/${c.total}</span></div>${cuerpoSemana(s, true)}</div>`;
+    if (UI.verMesCompleto) return `<div class="tarjeta"><div class="fila-sep"><h3 class="enlace" data-acc="abrir" data-id="${s.id}">${h(Fmt.larga(f))} ${s.stream ? '<span class="insignia-stream">📡 Stream</span>' : ''}</h3><div class="controles"><label class="interruptor stream-sw"><input type="checkbox" data-acc="stream" data-id="${s.id}" ${s.stream ? 'checked' : ''}> 📡 Stream</label><span class="pastilla">${c.hechas}/${c.total}</span></div></div>${cuerpoSemana(s, true)}</div>`;
     const filas = [`<li><b>🎤</b> ${h(s.presidente || '—')}</li>`].concat(s.partes.map(p => {
+      if (apagada(s, p)) return `<li class="apagada"><span class="num" style="background:${SECCIONES[p.seccion].color}">${p.numero}</span><span class="t">${h(p.titulo)}</span><span class="n">—</span></li>`;
       const n = p.delPresidente ? `<i>${h(s.presidente || 'Presidente')}</i>` : h(p.asignado || '—');
       return `<li><span class="num" style="background:${SECCIONES[p.seccion].color}">${p.numero}</span><span class="t">${h(p.titulo)}</span><span class="n">${n}${p.tieneAyudante && !p.delPresidente ? ' <small>+ ' + h(p.ayudante || '—') + '</small>' : ''}</span></li>`;
     }));
     return `<div class="tarjeta semana-tarj" data-acc="abrir" data-id="${s.id}">
-      <div class="fila-sep"><div><div class="sem-fecha">${keycapHTML(semanaDelMes(s))} ${h(Fmt.larga(f))}</div>
+      <div class="fila-sep"><div><div class="sem-fecha">${keycapHTML(semanaDelMes(s))} ${h(Fmt.larga(f))} ${s.stream ? '<span class="insignia-stream">📡 Stream</span>' : ''}</div>
       <div class="nota">${h(s.lectura)} · ${Fmt.hora(f)}</div></div>
-      <span class="pastilla ${c.hechas === c.total ? 'ok' : ''}">${c.hechas}/${c.total}</span></div>
+      <div class="controles"><label class="interruptor stream-sw"><input type="checkbox" data-acc="stream" data-id="${s.id}" ${s.stream ? 'checked' : ''}> 📡 Stream</label>
+      <span class="pastilla ${c.hechas === c.total ? 'ok' : ''}">${c.hechas}/${c.total}</span></div></div>
       <ul class="mini">${filas.join('')}</ul></div>`;
   }).join('');
   return `<div class="nav-mes"><button class="btn icono" data-acc="mes" data-d="-1">‹</button>
@@ -1557,7 +1577,10 @@ function filaParte(s, p, compacto) {
   const lista = listaDe(p);
   const hn = A.hermanos;
   let controles;
-  if (p.delPresidente) {
+  const off = apagada(s, p);
+  if (off) {
+    controles = `<div class="sel fijo"><span class="sel-et">📡 Semana con stream</span><span class="gris">No se programa</span></div>`;
+  } else if (p.delPresidente) {
     controles = `<div class="sel fijo"><span class="sel-et">A cargo del presidente</span><b>${h(s.presidente || '—')}</b></div>`;
   } else {
     const esMaes = p.seccion === 'maestros' && lista === 'maestros';
@@ -1568,13 +1591,14 @@ function filaParte(s, p, compacto) {
     if (conPareja && p.asignado) { const g = hn.has(p.asignado); fAy = n => hn.has(n) === g && n !== p.asignado; }
     controles = selector('asignado', lista, p.asignado, s, { pid: p.id, filtro: fResp, yo: 'n.º ' + p.numero }, p.tieneAyudante ? 'Responsable' : '')
       + (p.tieneAyudante ? selector('ayudante', listaAyudanteDe(p), p.ayudante, s, { pid: p.id, filtro: fAy, yo: 'ayud. ' + p.numero }, 'Ayudante') : '');
-    if (p.seccion === 'maestros') controles += `<label class="sel peq"><span class="sel-et">Sala</span><select data-campo="sala" data-sem="${s.id}" data-pid="${p.id}">
+    if (p.seccion === 'maestros' && !esAnalisis(p)) controles += `<label class="sel peq"><span class="sel-et">Sala</span><select data-campo="sala" data-sem="${s.id}" data-pid="${p.id}">
         ${['Principal', 'Auxiliar 1', 'Auxiliar 2'].map((t, i) => `<option value="${i}" ${p.sala === i ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
   }
   const chips = [etiquetaEncargo(p), lista === 'queDirias' ? '<span class="chip">💬 ¿Qué dirías?</span>' : '',
     esEstudio(p) ? '<span class="chip">📘 Estudio · tiempo fijo</span>' : '',
-    p.seccion === 'maestros' && !p.delPresidente ? '<span class="chip">📝 S-89</span>' : ''].join('');
-  return `<div class="parte">
+    esAnalisis(p) ? '<span class="chip">🧑‍🏫 Análisis con el auditorio · lista del n.º 1</span>' : '',
+    p.seccion === 'maestros' && !p.delPresidente && !esAnalisis(p) ? '<span class="chip">📝 S-89</span>' : ''].join('');
+  return `<div class="parte${off ? ' apagada' : ''}">
     <div class="parte-cab"><span class="num" style="background:${sec.color}">${p.numero}</span>
       <div class="parte-tit"><b>${h(p.titulo)}</b> <span class="min">${minutosEfectivos(p) ? `(${minutosEfectivos(p)} min.)` : ''}</span>
       ${compacto || !p.detalle ? '' : `<div class="detalle">${h(p.detalle)}</div>`}<div class="chips">${chips}</div></div></div>
@@ -1630,7 +1654,7 @@ function vSemana(id) {
   return `<div class="fila-sep arriba"><button class="btn" data-acc="volverMes" data-id="${s.id}">‹ ${h(Fmt.mesAnio(f.getFullYear(), f.getMonth()))}</button>
       <span class="pastilla ${c.hechas === c.total ? 'ok' : ''}">${c.hechas} de ${c.total} asignadas</span></div>
     <div class="tarjeta cab-semana">
-      <div class="sem-fecha grande">📆 ${keycapHTML(semanaDelMes(s))} ${h(Fmt.larga(f))}</div>
+      <div class="sem-fecha grande">📆 ${keycapHTML(semanaDelMes(s))} ${h(Fmt.larga(f))} ${s.stream ? '<span class="insignia-stream">📡 Stream</span>' : ''}</div>
       <div class="rejilla">
         <label><span class="et">Fecha y hora</span><input class="campo" type="datetime-local" data-w="fecha" data-sem="${s.id}" value="${local}"></label>
         <label><span class="et">Lectura semanal</span><input class="campo" data-w="lectura" data-sem="${s.id}" value="${h(s.lectura)}"></label>
@@ -1639,6 +1663,8 @@ function vSemana(id) {
         <label class="ancho"><span class="et">Dirección de la guía</span><input class="campo" data-w="url" data-sem="${s.id}" value="${h(s.url)}" placeholder="https://www.jw.org/…"></label>
       </div>
       ${s.url ? `<a class="enlace-ext" href="${h(s.url)}" target="_blank" rel="noopener">Abrir la guía en jw.org ↗</a>` : ''}
+      <label class="interruptor stream-sw"><input type="checkbox" data-acc="stream" data-id="${s.id}" ${s.stream ? 'checked' : ''}> 📡 Esta semana tiene stream</label>
+      ${s.stream ? `<div class="aviso-stream">📡 <b>Semana con stream.</b> Solo se programan presidente, oraciones, número 2, Nuestra vida cristiana y el análisis con el auditorio (si lo hay). El resto de partes no se asigna.</div>` : ''}
       <div class="acciones">
         <button class="btn pri" data-acc="asignarSem" data-id="${s.id}">🔄 Asignar por turnos (lo que falta)</button>
         <button class="btn" data-acc="rehacerSem" data-id="${s.id}">♻️ Rehacer semana</button>
@@ -1928,7 +1954,7 @@ document.addEventListener('click', e => {
       if (k === 'copias') { ir('ajustes'); setTimeout(() => { const c = $('#copias'); c && c.scrollIntoView(); }, 50); } else ir(CUADROS[k].ruta); break; }
     case 'editarCuadro': e.stopPropagation(); editarCuadro(b.dataset.k); break;
     case 'ir': ir(b.dataset.r); break;
-    case 'abrir': if (e.target.closest('select,input,button:not([data-acc=abrir])')) return; ir('semana-' + id); break;
+    case 'abrir': if (e.target.closest('select,input,label,button:not([data-acc=abrir])')) return; ir('semana-' + id); break;
     case 'mes': UI.mes = moverMes(UI.mes, +b.dataset.d); render(); break;
     case 'volverMes': { const f = fechaDe(A.semana(id)); UI.mes = { a: f.getFullYear(), m: f.getMonth() }; ir('semanas'); break; }
     case 'nuevaSemana': dialogoImportar(null); break;
@@ -2002,6 +2028,17 @@ document.addEventListener('change', e => {
   const el = e.target, ds = el.dataset;
   if (ds.acc === 'verCompleto') { UI.verMesCompleto = el.checked; render(); return; }
   if (ds.acc === 'editarPartes') { UI.editarPartes = el.checked; render(); return; }
+  if (ds.acc === 'stream') {
+    const s = A.semana(ds.id); if (!s) return;
+    if (!el.checked) { s.stream = false; guardar(); aviso('Stream desactivado. Pulsa «Asignar por turnos» para completar la semana.'); return; }
+    const quitar = s.partes.filter(p => !p.delPresidente && !enStream(p) && (p.asignado || p.ayudante));
+    const activar = () => { s.stream = true; for (const p of quitar) { p.asignado = ''; p.ayudante = ''; } guardar(); aviso('Semana con stream. Pulsa «Asignar por turnos» para programarla.'); };
+    if (!quitar.length) { activar(); return; }
+    el.checked = false;
+    confirmar('Semana con stream', `Esta semana ya tiene asignadas partes que en stream no se programan (${quitar.map(p => 'n.º ' + p.numero).join(', ')}). Se quitarán esas asignaciones.`,
+      [{ texto: 'Activar stream', clase: 'peligro', accion: activar }]);
+    return;
+  }
   if (ds.campo) {
     const s = A.semana(ds.sem); if (!s) return;
     if (ds.pid) {
