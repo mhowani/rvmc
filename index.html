@@ -311,7 +311,7 @@ function ajustesVacios() {
 
 function datosIniciales() {
   const d = { listas: {}, turnos: {}, ajustes: ajustesVacios(), semanas: [], telefonos: Object.assign({}, TELEFONOS_INICIALES),
-    iconos: {}, titulos: {}, turnosMes: {}, cargos: Object.assign({}, CARGOS_INICIALES) };
+    iconos: {}, titulos: {}, turnosMes: {}, cargos: Object.assign({}, CARGOS_INICIALES), visitas: [] };
   for (const t of EDITABLES) d.listas[t] = predeterminada(t);
   return d;
 }
@@ -343,7 +343,8 @@ function normalizarDatos(x) {
   const d = {
     listas: x.listas || {}, turnos: x.turnos || {}, ajustes: Object.assign(ajustesVacios(), x.ajustes || {}),
     semanas: (x.semanas || []).map(normalizarSemana), telefonos: x.telefonos || {}, iconos: x.iconos || {},
-    titulos: x.titulos || {}, turnosMes: x.turnosMes || {}, cargos: x.cargos || {}
+    titulos: x.titulos || {}, turnosMes: x.turnosMes || {}, cargos: x.cargos || {},
+    visitas: (x.visitas || []).map(v => ({ id: v.id || nuevoId(), fecha: String(v.fecha || '').slice(0, 10), nombre: String(v.nombre || ''), tema: String(v.tema || '') })).filter(v => v.fecha)
   };
   for (const t of EDITABLES) if (!d.listas[t]) d.listas[t] = predeterminada(t);
   if (!Object.keys(d.cargos).length) d.cargos = Object.assign({}, CARGOS_INICIALES);
@@ -351,6 +352,7 @@ function normalizarDatos(x) {
   for (const s of d.semanas) for (const p of s.partes) {
     if (p.etiquetaAyudante === 'Lector') { p.tieneAyudante = false; p.ayudante = ''; }
   }
+  sincronizarVisitas(d);
   return d;
 }
 
@@ -386,11 +388,29 @@ const apagada = (s, p) => !!s.stream && !p.delPresidente && !enStream(p);
 const esDiscursoSC = (s, p) => !!s.visitaSC && esEstudio(p);
 const TITULO_SC = 'Discurso del superintendente de circuito';
 const NOMBRE_SC = 'Alejandro Lerena';
+function nuevoId() { return (self.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'v' + Date.now() + Math.random().toString(16).slice(2); }
+const fechaISO = iso => { const [a, m, d] = String(iso).split('-').map(Number); return new Date(a, (m || 1) - 1, d || 1, 12); };
+/** Visita (de la lista de Ajustes) cuya semana coincide con la de esta reunión. */
+function visitaDe(d, s) {
+  const lun = lunesDe(fechaDe(s)).getTime();
+  return (d.visitas || []).find(v => lunesDe(fechaISO(v.fecha)).getTime() === lun) || null;
+}
+/** Marca las semanas que tienen visita según la lista de visitas; al marcarlas se quita el conductor del estudio. */
+function sincronizarVisitas(d) {
+  for (const s of d.semanas) {
+    const v = visitaDe(d, s);
+    if (v) {
+      if (!s.visitaSC) for (const p of s.partes) if (esEstudio(p)) { p.asignado = ''; p.ayudante = ''; }
+      s.visitaSC = true; s.nombreSC = v.nombre || ''; s.temaSC = v.tema || '';
+    } else if (s.visitaSC) { s.visitaSC = false; s.nombreSC = ''; s.temaSC = ''; }
+  }
+}
 const tituloParte = (s, p) => esDiscursoSC(s, p) ? (s.temaSC || TITULO_SC) : p.titulo;
 const nombreSC = s => s.nombreSC || 'Sup. de circuito';
 /** «martes 2 – domingo 7 de marzo»: llega el martes y se va el domingo de la semana de la reunión. */
-function rangoVisita(s) {
-  const lun = lunesDe(fechaDe(s));
+function rangoVisita(s) { return rangoVisitaFecha(fechaDe(s)); }
+function rangoVisitaFecha(fecha) {
+  const lun = lunesDe(fecha);
   const mar = new Date(lun.getFullYear(), lun.getMonth(), lun.getDate() + 1, 12);
   const dom = new Date(lun.getFullYear(), lun.getMonth(), lun.getDate() + 6, 12);
   const f = d => `${DIAS[d.getDay()]} ${d.getDate()}`;
@@ -566,6 +586,7 @@ class Almacen {
   }
 
   asignarPorTurnos(id, sobrescribir) {
+    sincronizarVisitas(this.datos);
     const i = this.indice(id);
     if (i < 0) return;
     const s = clon(this.datos.semanas[i]);
@@ -669,15 +690,6 @@ class Almacen {
     if (!s) return;
     s.stream = !!activar;
     if (activar) for (const p of s.partes) if (!p.delPresidente && !enStream(p)) { p.asignado = ''; p.ayudante = ''; }
-  }
-
-  /** Marca o desmarca la visita del superintendente de circuito; al activarla se quita el conductor del estudio bíblico. */
-  ponerVisita(id, activar) {
-    const s = this.semana(id);
-    if (!s) return;
-    s.visitaSC = !!activar;
-    if (activar && !s.nombreSC) s.nombreSC = NOMBRE_SC;
-    if (activar) for (const p of s.partes) if (esEstudio(p)) { p.asignado = ''; p.ayudante = ''; }
   }
 
   dejarEnBlanco(id) {
@@ -1188,6 +1200,7 @@ function ponerDatos(datos, imagenes, modificado) {
 
 /** Llamar después de cada cambio. */
 function guardar(sinRender) {
+  sincronizarVisitas(D);
   MODIFICADO = isoZ(new Date());
   escribirLocal(true);
   Nube.programar();
@@ -1238,7 +1251,7 @@ const Nube = {
 
   docs() {
     const cfg = { listas: D.listas, turnos: D.turnos, ajustes: D.ajustes, telefonos: D.telefonos, iconos: D.iconos,
-      titulos: D.titulos, turnosMes: D.turnosMes, cargos: D.cargos };
+      titulos: D.titulos, turnosMes: D.turnosMes, cargos: D.cargos, visitas: D.visitas };
     const r = { cfg: JSON.stringify(cfg) };
     for (const s of D.semanas) r['s:' + s.id] = JSON.stringify(s);
     for (const k of Object.keys(IMAGENES)) r['i:' + k] = IMAGENES[k];
@@ -1544,7 +1557,7 @@ function vMes() {
   const sem = A.semanasDelMes(a, m);
   const tarjetas = sem.map(s => {
     const c = contarSemana(s), f = fechaDe(s);
-    if (UI.verMesCompleto) return `<div class="tarjeta"><div class="fila-sep"><h3 class="enlace" data-acc="abrir" data-id="${s.id}">${h(Fmt.larga(f))} ${s.stream ? '<span class="insignia-stream">📡 Stream</span>' : ''}${s.visitaSC ? ' <span class="insignia-stream">🚌 Visita SC</span>' : ''}</h3><div class="controles"><label class="interruptor stream-sw"><input type="checkbox" data-acc="stream" data-id="${s.id}" ${s.stream ? 'checked' : ''}> 📡 Stream</label><label class="interruptor stream-sw"><input type="checkbox" data-acc="visita" data-id="${s.id}" ${s.visitaSC ? 'checked' : ''}> 🚌 Visita SC</label><span class="pastilla">${c.hechas}/${c.total}</span></div></div>${cuerpoSemana(s, true)}</div>`;
+    if (UI.verMesCompleto) return `<div class="tarjeta"><div class="fila-sep"><h3 class="enlace" data-acc="abrir" data-id="${s.id}">${h(Fmt.larga(f))} ${s.stream ? '<span class="insignia-stream">📡 Stream</span>' : ''}${s.visitaSC ? ' <span class="insignia-stream">🚌 Visita SC</span>' : ''}</h3><div class="controles"><label class="interruptor stream-sw"><input type="checkbox" data-acc="stream" data-id="${s.id}" ${s.stream ? 'checked' : ''}> 📡 Stream</label><span class="pastilla">${c.hechas}/${c.total}</span></div></div>${cuerpoSemana(s, true)}</div>`;
     const filas = [`<li><b>🎤</b> ${h(s.presidente || '—')}</li>`].concat(s.partes.map(p => {
       if (apagada(s, p)) return `<li class="apagada"><span class="num" style="background:${SECCIONES[p.seccion].color}">${p.numero}</span><span class="t">${h(p.titulo)}</span><span class="n">—</span></li>`;
       const n = esDiscursoSC(s, p) ? `<i>${h(nombreSC(s))}</i>` : (p.delPresidente ? `<i>${h(s.presidente || 'Presidente')}</i>` : h(p.asignado || '—'));
@@ -1553,7 +1566,7 @@ function vMes() {
     return `<div class="tarjeta semana-tarj" data-acc="abrir" data-id="${s.id}">
       <div class="fila-sep"><div><div class="sem-fecha">${keycapHTML(semanaDelMes(s))} ${h(Fmt.larga(f))} ${s.stream ? '<span class="insignia-stream">📡 Stream</span>' : ''}${s.visitaSC ? ' <span class="insignia-stream">🚌 Visita SC</span>' : ''}</div>
       <div class="nota">${h(s.lectura)} · ${Fmt.hora(f)}</div></div>
-      <div class="controles"><label class="interruptor stream-sw"><input type="checkbox" data-acc="stream" data-id="${s.id}" ${s.stream ? 'checked' : ''}> 📡 Stream</label><label class="interruptor stream-sw"><input type="checkbox" data-acc="visita" data-id="${s.id}" ${s.visitaSC ? 'checked' : ''}> 🚌 Visita SC</label>
+      <div class="controles"><label class="interruptor stream-sw"><input type="checkbox" data-acc="stream" data-id="${s.id}" ${s.stream ? 'checked' : ''}> 📡 Stream</label>
       <span class="pastilla ${c.hechas === c.total ? 'ok' : ''}">${c.hechas}/${c.total}</span></div></div>
       <ul class="mini">${filas.join('')}</ul></div>`;
   }).join('');
@@ -1702,12 +1715,12 @@ function vSemana(id) {
       </div>
       ${s.url ? `<a class="enlace-ext" href="${h(s.url)}" target="_blank" rel="noopener">Abrir la guía en jw.org ↗</a>` : ''}
       <label class="interruptor stream-sw"><input type="checkbox" data-acc="stream" data-id="${s.id}" ${s.stream ? 'checked' : ''}> 📡 Esta semana tiene stream</label>
-      <label class="interruptor stream-sw"><input type="checkbox" data-acc="visita" data-id="${s.id}" ${s.visitaSC ? 'checked' : ''}> 🚌 Visita del Sup. de Circuito</label>
-      ${s.visitaSC ? `<div class="aviso-stream">🚌 <b>Visita del superintendente de circuito:</b> llega el ${h(rangoVisita(s).replace(' – ', ' y se va el '))}. Este día da un discurso en lugar del estudio bíblico de la congregación, así que esa parte no se asigna.
-        <div class="fila-3" style="display:grid;gap:8px;margin-top:8px">
-          <label><span class="et">Nombre del superintendente</span><input class="campo" id="sc-nombre-${s.id}" data-w="nombreSC" data-sem="${s.id}" value="${h(s.nombreSC)}"></label>
-          <label><span class="et">Tema del discurso (puede quedar en blanco)</span><input class="campo" id="sc-tema-${s.id}" data-w="temaSC" data-sem="${s.id}" value="${h(s.temaSC)}" placeholder="Se añade cuando lo envíen"></label>
-          <div class="nota">La canción final cambia en esa semana: déjala en blanco o cámbiala arriba en «Canciones» cuando la recibas.</div></div></div>` : ''}
+      
+      ${s.visitaSC ? `<div class="aviso-stream">🚌 <b>Visita del superintendente de circuito:</b> llega el ${h(rangoVisita(s).replace(' – ', ' y se va el '))}. Ese día da un discurso en lugar del estudio bíblico de la congregación, así que esa parte no se asigna.
+        <div style="display:grid;gap:8px;margin-top:8px">
+          <label><span class="et">Nombre del superintendente</span><input class="campo" id="sc-nombre-${s.id}" data-vc="nombre" data-vid="${h((visitaDe(D, s) || {}).id)}" value="${h(s.nombreSC)}"></label>
+          <label><span class="et">Tema del discurso (puede quedar en blanco)</span><input class="campo" id="sc-tema-${s.id}" data-vc="tema" data-vid="${h((visitaDe(D, s) || {}).id)}" value="${h(s.temaSC)}" placeholder="Se añade cuando lo envíen"></label>
+          <div class="nota">La canción final cambia en esa semana: déjala en blanco o cámbiala arriba en «Canciones» cuando la recibas. La fecha de la visita se cambia en Ajustes.</div></div></div>` : ''}
       ${s.stream ? `<div class="aviso-stream">📡 <b>Semana con stream.</b> Solo se programan presidente, oraciones, número 2, Nuestra vida cristiana y el análisis con el auditorio (si lo hay). El resto de partes no se asigna.</div>` : ''}
       <div class="acciones">
         <button class="btn pri" data-acc="asignarSem" data-id="${s.id}">🔄 Asignar por turnos (lo que falta)</button>
@@ -1931,6 +1944,16 @@ function vAjustes() {
       <label><span class="et">Prefijo del país (WhatsApp)</span><input class="campo" data-aj="prefijoPais" value="${h(aj.prefijoPais)}"></label></div>
       <p class="nota">Se usa para las semanas nuevas. Las que ya existen mantienen su fecha (cámbiala dentro de cada semana).</p></div>
 
+    <div class="tarjeta"><h3>🚌 Visita del Sup. de Circuito</h3>
+      <p class="nota">Elige la fecha en que llega (martes). Se va el domingo. Ese miércoles da un discurso en lugar del estudio bíblico de la congregación, que no se asigna. Se aplica sola a la semana que corresponda, aunque todavía no esté creada. El tema y la canción final se pueden dejar en blanco hasta que los envíen.</p>
+      ${[...D.visitas].sort((a, b) => a.fecha.localeCompare(b.fecha)).map(v => `<div class="tarjeta" style="margin:8px 0"><div class="rejilla">
+        <label><span class="et">Llega el</span><input class="campo" type="date" id="vf-${h(v.id)}" data-vc="fecha" data-vid="${h(v.id)}" value="${h(v.fecha)}"></label>
+        <label><span class="et">Nombre</span><input class="campo" id="vn-${h(v.id)}" data-vc="nombre" data-vid="${h(v.id)}" value="${h(v.nombre)}"></label>
+        <label class="ancho"><span class="et">Tema del discurso</span><input class="campo" id="vt-${h(v.id)}" data-vc="tema" data-vid="${h(v.id)}" value="${h(v.tema)}" placeholder="Se añade cuando lo envíen"></label></div>
+        <p class="nota">🚌 ${h(rangoVisitaFecha(fechaISO(v.fecha)))}</p>
+        <button class="btn peq peligro" data-acc="vQuitar" data-vid="${h(v.id)}">Quitar visita</button></div>`).join('') || '<p class="nota">No hay ninguna visita programada.</p>'}
+      <div class="anadir"><input class="campo" type="date" id="vFecha"><button class="btn pri" data-acc="vAnadir">Añadir visita</button></div></div>
+
     <div class="tarjeta"><h3>💬 Mensaje de WhatsApp</h3>
       <textarea class="campo" rows="4" data-aj="plantillaMensaje">${h(aj.plantillaMensaje)}</textarea>
       <p class="nota">Marcadores: {nombre} · {nombre completo} · {fecha} · {parte} · {titulo} · {ayudante} · {con ayudante}. «{con ayudante}» escribe «, con Laura Díaz de ayudante» solo si la parte lleva ayudante.</p>
@@ -2032,6 +2055,9 @@ document.addEventListener('click', e => {
     case 'lMover': { const l = D.listas[b.dataset.t], i = +b.dataset.i, j = i + +b.dataset.d; if (j < 0 || j >= l.length) return; [l[i], l[j]] = [l[j], l[i]]; guardar(); break; }
     case 'lQuitar': D.listas[b.dataset.t].splice(+b.dataset.i, 1); guardar(); break;
     case 'lAnadir': anadirNombre(b.dataset.t); break;
+    case 'vAnadir': { const f = $('#vFecha').value; if (!f) { aviso('Elige primero la fecha en que llega el superintendente.'); break; }
+      D.visitas.push({ id: nuevoId(), fecha: f, nombre: NOMBRE_SC, tema: '' }); guardar(); aviso('Visita añadida: se aplica a esa semana.'); break; }
+    case 'vQuitar': D.visitas = D.visitas.filter(v => v.id !== b.dataset.vid); guardar(); aviso('Visita quitada. Pulsa «Asignar por turnos» para completar esa semana.'); break;
     case 'renombrar': renombrar(b.dataset.n); break;
     case 'estTodo': UI.estTodo = b.dataset.v === '1'; render(); break;
     case 'estMes': UI.estMes = moverMes(UI.estMes, +b.dataset.d); render(); break;
@@ -2047,20 +2073,17 @@ function preguntarStream(textoBoton, continuar) {
   const sem = semanasMes();
   if (!sem.length) return;
   const filas = sem.map(s => `<div style="margin:8px 0"><b>${h(Fmt.larga(fechaDe(s)))}</b><br>
-    <label class="interruptor stream-sw" style="margin:4px 6px 0 0"><input type="checkbox" data-sw="${s.id}" ${s.stream ? 'checked' : ''}> 📡 Stream</label>
-    <label class="interruptor stream-sw" style="margin:4px 0 0"><input type="checkbox" data-vi="${s.id}" ${s.visitaSC ? 'checked' : ''}> 🚌 Visita del Sup. de Circuito (${h(rangoVisita(s))})</label></div>`).join('');
+    <label class="interruptor stream-sw" style="margin:4px 6px 0 0"><input type="checkbox" data-sw="${s.id}" ${s.stream ? 'checked' : ''}> 📡 Stream</label>${s.visitaSC ? `<div class="nota">🚌 Visita del Sup. de Circuito esta semana (${h(rangoVisita(s))})</div>` : ''}</div>`).join('');
   dialogo({
-    titulo: 'Stream y visita del Sup. de Circuito',
-    cuerpo: `<p>Marca lo que tenga cada semana <b>antes de asignar</b>, así los turnos salen seguidos y sin saltos.</p>
+    titulo: 'Stream',
+    cuerpo: `<p>Marca las semanas con stream <b>antes de asignar</b>, así los turnos salen seguidos y sin saltos.</p>
       ${filas}
-      <p class="nota">En stream solo se programan presidente, oraciones, número 2, Nuestra vida cristiana y el análisis con el auditorio. En la visita del superintendente de circuito, su discurso sustituye al estudio bíblico. Si una semana ya tenía asignadas esas partes, se quitarán.</p>`,
+      <p class="nota">En stream solo se programan presidente, oraciones, número 2, Nuestra vida cristiana y el análisis con el auditorio. Si una semana ya tenía asignadas esas partes, se quitarán.</p>`,
     botones: [{ texto: 'Cancelar' }, { texto: textoBoton, clase: 'pri', accion: capa => {
       let cambio = false;
       for (const s of sem) {
         const cb = capa.querySelector(`[data-sw="${s.id}"]`);
         if (cb && cb.checked !== !!s.stream) { A.ponerStream(s.id, cb.checked); cambio = true; }
-        const cv = capa.querySelector(`[data-vi="${s.id}"]`);
-        if (cv && cv.checked !== !!s.visitaSC) { A.ponerVisita(s.id, cv.checked); cambio = true; }
       }
       if (cambio) guardar(true);
       continuar();
@@ -2098,11 +2121,10 @@ document.addEventListener('change', e => {
   const el = e.target, ds = el.dataset;
   if (ds.acc === 'verCompleto') { UI.verMesCompleto = el.checked; render(); return; }
   if (ds.acc === 'editarPartes') { UI.editarPartes = el.checked; render(); return; }
-  if (ds.acc === 'visita') {
-    const s = A.semana(ds.id); if (!s) return;
-    A.ponerVisita(s.id, el.checked); guardar();
-    aviso(el.checked ? 'Visita del Sup. de Circuito: el estudio bíblico se sustituye por su discurso.' : 'Visita desactivada. Pulsa «Asignar por turnos» para completar la semana.');
-    return;
+  if (ds.vc) {
+    const v = (D.visitas || []).find(x => x.id === ds.vid); if (!v) return;
+    if (ds.vc === 'fecha') { if (!el.value) return; v.fecha = el.value; } else v[ds.vc] = el.value.trim();
+    guardar(); return;
   }
   if (ds.acc === 'stream') {
     const s = A.semana(ds.id); if (!s) return;
