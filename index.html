@@ -333,6 +333,7 @@ function normalizarSemana(s) {
     fecha: s.fecha ? isoZ(s.fecha) : isoZ(new Date()), canciones: c,
     presidente: s.presidente || '', oracionInicial: s.oracionInicial || '', oracionFinal: s.oracionFinal || '',
     stream: !!s.stream, visitaSC: !!s.visitaSC,
+    nombreSC: String(s.nombreSC || ''), temaSC: String(s.temaSC || ''),
     partes: (s.partes || []).map(normalizarParte)
   };
 }
@@ -384,7 +385,9 @@ const apagada = (s, p) => !!s.stream && !p.delPresidente && !enStream(p);
 /** Semana de la visita del superintendente de circuito: el miércoles da un discurso en lugar del estudio bíblico. */
 const esDiscursoSC = (s, p) => !!s.visitaSC && esEstudio(p);
 const TITULO_SC = 'Discurso del superintendente de circuito';
-const tituloParte = (s, p) => esDiscursoSC(s, p) ? TITULO_SC : p.titulo;
+const NOMBRE_SC = 'Alejandro Lerena';
+const tituloParte = (s, p) => esDiscursoSC(s, p) ? (s.temaSC || TITULO_SC) : p.titulo;
+const nombreSC = s => s.nombreSC || 'Sup. de circuito';
 /** «martes 2 – domingo 7 de marzo»: llega el martes y se va el domingo de la semana de la reunión. */
 function rangoVisita(s) {
   const lun = lunesDe(fechaDe(s));
@@ -673,6 +676,7 @@ class Almacen {
     const s = this.semana(id);
     if (!s) return;
     s.visitaSC = !!activar;
+    if (activar && !s.nombreSC) s.nombreSC = NOMBRE_SC;
     if (activar) for (const p of s.partes) if (esEstudio(p)) { p.asignado = ''; p.ayudante = ''; }
   }
 
@@ -776,7 +780,7 @@ function construirFilas(s) {
     }
     const me = minutosEfectivos(p);
     f.push({ hora: h(t), numero: p.numero, texto: tituloParte(s, p), duracion: me > 0 ? `(${me} min.)` : '',
-      nombre: esDiscursoSC(s, p) ? 'Sup. de circuito' : (p.delPresidente ? s.presidente : p.asignado),
+      nombre: esDiscursoSC(s, p) ? nombreSC(s) : (p.delPresidente ? s.presidente : p.asignado),
       secundario: (p.tieneAyudante && !p.delPresidente) ? p.ayudante : '' });
     t += me + (p.seccion === 'maestros' ? p.consejo : 0);
   }
@@ -1543,7 +1547,7 @@ function vMes() {
     if (UI.verMesCompleto) return `<div class="tarjeta"><div class="fila-sep"><h3 class="enlace" data-acc="abrir" data-id="${s.id}">${h(Fmt.larga(f))} ${s.stream ? '<span class="insignia-stream">📡 Stream</span>' : ''}${s.visitaSC ? ' <span class="insignia-stream">🚌 Visita SC</span>' : ''}</h3><div class="controles"><label class="interruptor stream-sw"><input type="checkbox" data-acc="stream" data-id="${s.id}" ${s.stream ? 'checked' : ''}> 📡 Stream</label><label class="interruptor stream-sw"><input type="checkbox" data-acc="visita" data-id="${s.id}" ${s.visitaSC ? 'checked' : ''}> 🚌 Visita SC</label><span class="pastilla">${c.hechas}/${c.total}</span></div></div>${cuerpoSemana(s, true)}</div>`;
     const filas = [`<li><b>🎤</b> ${h(s.presidente || '—')}</li>`].concat(s.partes.map(p => {
       if (apagada(s, p)) return `<li class="apagada"><span class="num" style="background:${SECCIONES[p.seccion].color}">${p.numero}</span><span class="t">${h(p.titulo)}</span><span class="n">—</span></li>`;
-      const n = esDiscursoSC(s, p) ? '<i>Sup. de circuito</i>' : (p.delPresidente ? `<i>${h(s.presidente || 'Presidente')}</i>` : h(p.asignado || '—'));
+      const n = esDiscursoSC(s, p) ? `<i>${h(nombreSC(s))}</i>` : (p.delPresidente ? `<i>${h(s.presidente || 'Presidente')}</i>` : h(p.asignado || '—'));
       return `<li><span class="num" style="background:${SECCIONES[p.seccion].color}">${p.numero}</span><span class="t">${h(tituloParte(s, p))}</span><span class="n">${n}${p.tieneAyudante && !p.delPresidente ? ' <small>+ ' + h(p.ayudante || '—') + '</small>' : ''}</span></li>`;
     }));
     return `<div class="tarjeta semana-tarj" data-acc="abrir" data-id="${s.id}">
@@ -1610,7 +1614,7 @@ function filaParte(s, p, compacto) {
   const off = apagada(s, p);
   const sc = esDiscursoSC(s, p);
   if (sc) {
-    controles = `<div class="sel fijo"><span class="sel-et">🚌 Visita del superintendente de circuito</span><b>Superintendente de circuito</b></div>`;
+    controles = `<div class="sel fijo"><span class="sel-et">🚌 Visita del superintendente de circuito</span><b>${h(s.nombreSC || 'Superintendente de circuito')}</b></div>`;
   } else if (off) {
     controles = `<div class="sel fijo"><span class="sel-et">📡 Semana con stream</span><span class="gris">No se programa</span></div>`;
   } else if (p.delPresidente) {
@@ -1699,7 +1703,11 @@ function vSemana(id) {
       ${s.url ? `<a class="enlace-ext" href="${h(s.url)}" target="_blank" rel="noopener">Abrir la guía en jw.org ↗</a>` : ''}
       <label class="interruptor stream-sw"><input type="checkbox" data-acc="stream" data-id="${s.id}" ${s.stream ? 'checked' : ''}> 📡 Esta semana tiene stream</label>
       <label class="interruptor stream-sw"><input type="checkbox" data-acc="visita" data-id="${s.id}" ${s.visitaSC ? 'checked' : ''}> 🚌 Visita del Sup. de Circuito</label>
-      ${s.visitaSC ? `<div class="aviso-stream">🚌 <b>Visita del superintendente de circuito:</b> llega el ${h(rangoVisita(s).replace(' – ', ' y se va el '))}. Este día da un discurso en lugar del estudio bíblico de la congregación, así que esa parte no se asigna.</div>` : ''}
+      ${s.visitaSC ? `<div class="aviso-stream">🚌 <b>Visita del superintendente de circuito:</b> llega el ${h(rangoVisita(s).replace(' – ', ' y se va el '))}. Este día da un discurso en lugar del estudio bíblico de la congregación, así que esa parte no se asigna.
+        <div class="fila-3" style="display:grid;gap:8px;margin-top:8px">
+          <label><span class="et">Nombre del superintendente</span><input class="campo" id="sc-nombre-${s.id}" data-w="nombreSC" data-sem="${s.id}" value="${h(s.nombreSC)}"></label>
+          <label><span class="et">Tema del discurso (puede quedar en blanco)</span><input class="campo" id="sc-tema-${s.id}" data-w="temaSC" data-sem="${s.id}" value="${h(s.temaSC)}" placeholder="Se añade cuando lo envíen"></label>
+          <div class="nota">La canción final cambia en esa semana: déjala en blanco o cámbiala arriba en «Canciones» cuando la recibas.</div></div></div>` : ''}
       ${s.stream ? `<div class="aviso-stream">📡 <b>Semana con stream.</b> Solo se programan presidente, oraciones, número 2, Nuestra vida cristiana y el análisis con el auditorio (si lo hay). El resto de partes no se asigna.</div>` : ''}
       <div class="acciones">
         <button class="btn pri" data-acc="asignarSem" data-id="${s.id}">🔄 Asignar por turnos (lo que falta)</button>
