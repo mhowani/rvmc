@@ -646,6 +646,14 @@ class Almacen {
     this.datos.semanas[i] = s;
   }
 
+  /** Marca o desmarca una semana con stream; al activarlo quita lo asignado en las partes que no se programan. */
+  ponerStream(id, activar) {
+    const s = this.semana(id);
+    if (!s) return;
+    s.stream = !!activar;
+    if (activar) for (const p of s.partes) if (!p.delPresidente && !enStream(p)) { p.asignado = ''; p.ayudante = ''; }
+  }
+
   dejarEnBlanco(id) {
     const s = this.semana(id);
     if (!s) return;
@@ -1967,10 +1975,10 @@ document.addEventListener('click', e => {
       UI.mes = { a: f.getFullYear(), m: f.getMonth() }; guardar(true); ir('semanas'); } }]); break;
     case 'pdfSem': { const s = A.semana(id); verPrograma([s], `Programa ${Fmt.iso(fechaDe(s))}`); break; }
     case 's89Sem': { const s = A.semana(id); panelS89([s], Fmt.diaMes(fechaDe(s))); break; }
-    case 'asignarMes': { const sem = semanasMes(); A.guardarTurnosInicioMes(claveMesUI(), sem); for (const s of sem) A.asignarPorTurnos(s.id, false); guardar(); aviso('Mes asignado (solo lo que faltaba).'); break; }
-    case 'rehacerMes': confirmar('Rehacer el mes', `Se borran las asignaciones de las ${semanasMes().length} semanas de ${Fmt.mesAnio(UI.mes.a, UI.mes.m)} y se reparten de nuevo.`, [
+    case 'asignarMes': preguntarStream('Asignar', () => { const sem = semanasMes(); A.guardarTurnosInicioMes(claveMesUI(), sem); for (const s of sem) A.asignarPorTurnos(s.id, false); guardar(); aviso('Mes asignado (solo lo que faltaba).'); }); break;
+    case 'rehacerMes': preguntarStream('Continuar', () => confirmar('Rehacer el mes', `Se borran las asignaciones de las ${semanasMes().length} semanas de ${Fmt.mesAnio(UI.mes.a, UI.mes.m)} y se reparten de nuevo.`, [
       { texto: 'Empezando por el primero', clase: 'peligro', accion: () => rehacerMes(true) },
-      { texto: 'Continuando los turnos', clase: 'pri', accion: () => rehacerMes(false) }]); break;
+      { texto: 'Continuando los turnos', clase: 'pri', accion: () => rehacerMes(false) }])); break;
     case 'blancoMes': confirmar('Dejar el mes en blanco', `Se quitan todas las asignaciones de las ${semanasMes().length} semanas de ${Fmt.mesAnio(UI.mes.a, UI.mes.m)}.`, [
       { texto: 'Y reiniciar turnos', clase: 'peligro', accion: () => blancoMes(true) },
       { texto: 'Dejar en blanco', clase: 'peligro', accion: () => blancoMes(false) }]); break;
@@ -1997,6 +2005,28 @@ document.addEventListener('click', e => {
     case 'reiniciarTurnos': confirmar('Reiniciar turnos', 'La próxima asignación empezará por el primero de cada lista.', [{ texto: 'Reiniciar', clase: 'peligro', accion: () => { A.reiniciarTurnos(); guardar(); aviso('Turnos reiniciados.'); } }]); break;
   }
 });
+
+/** Antes de asignar el mes: ¿qué semanas tienen stream? Así los turnos salen seguidos, sin saltos. */
+function preguntarStream(textoBoton, continuar) {
+  const sem = semanasMes();
+  if (!sem.length) return;
+  const filas = sem.map(s => `<label class="interruptor stream-sw" style="display:flex;margin:6px 0"><input type="checkbox" data-sw="${s.id}" ${s.stream ? 'checked' : ''}> 📡 ${h(Fmt.larga(fechaDe(s)))}</label>`).join('');
+  dialogo({
+    titulo: 'Semanas con stream',
+    cuerpo: `<p>Marca las semanas de este mes que tienen stream <b>antes de asignar</b>, así los turnos salen seguidos y sin saltos.</p>
+      ${filas}
+      <p class="nota">En stream solo se programan presidente, oraciones, número 2, Nuestra vida cristiana y el análisis con el auditorio. Si una semana ya tenía asignadas otras partes, se quitarán.</p>`,
+    botones: [{ texto: 'Cancelar' }, { texto: textoBoton, clase: 'pri', accion: capa => {
+      let cambio = false;
+      for (const s of sem) {
+        const cb = capa.querySelector(`[data-sw="${s.id}"]`);
+        if (cb && cb.checked !== !!s.stream) { A.ponerStream(s.id, cb.checked); cambio = true; }
+      }
+      if (cambio) guardar(true);
+      continuar();
+    } }]
+  });
+}
 
 function rehacerMes(reiniciar) {
   const sem = semanasMes();
